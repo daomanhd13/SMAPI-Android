@@ -1,0 +1,68 @@
+name: Build SMAPI Android
+
+on:
+  push:
+    branches: [develop]
+    tags: ['*']
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Pull requests from forks can't read secrets, so skip them
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # The pack script runs PackSMAPIZip.exe with Windows paths
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out SMAPI
+        uses: actions/checkout@v5
+        with:
+          path: SMAPI-Android
+
+      # Must sit next to the repo: Directory.Build.props looks for ../Assemblies-1.6.15.3
+      - name: Check out game assemblies (private repo)
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ vars.ASSEMBLIES_REPO }}
+          token: ${{ secrets.ASSEMBLIES_TOKEN }}
+          path: Assemblies-1.6.15.3
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: SMAPI-Android/global.json
+          dotnet-version: 8.0.x # runtime for PackSMAPIZip
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Android workload
+        working-directory: SMAPI-Android
+        run: dotnet workload install android
+
+      - name: Build and pack
+        working-directory: SMAPI-Android
+        shell: pwsh
+        run: |
+          $type = if ($env:GITHUB_REF_TYPE -eq 'tag') { 'Release' } else { 'Debug' }
+          ./scripts/pack-smapi.ps1 -BuildType $type -NoPause
+
+      - name: Upload zip
+        uses: actions/upload-artifact@v6
+        with:
+          name: SMAPI-Android-${{ github.sha }}
+          path: SMAPI-Android/Artifacts/*.zip
+          if-no-files-found: error
