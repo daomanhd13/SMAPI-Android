@@ -1,0 +1,112 @@
+# Đặt tại .github/workflows/build-smapi.yml trong repo SMAPI-Android, nhánh develop
+name: Build SMAPI zip
+
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: smapi
+
+      # Lấy blob chứa DLL game từ repo launcher
+      - uses: actions/checkout@v5
+        with:
+          repository: daomanhd13/SMAPI-Android-Launcher
+          ref: master
+          path: launcher
+
+      # SMAPI cần 6 DLL (launcher chỉ cần 3)
+      - name: Extract game DLLs
+        run: |
+          python3 -m pip install --quiet lz4
+          python3 - <<'PY'
+          import struct, pathlib, lz4.block
+
+          need = {"BmFont", "Lidgren.Network", "MonoGame.Framework",
+                  "StardewValley", "StardewValley.GameData", "xTile"}
+          elf = pathlib.Path("launcher/libassemblies.arm64-v8a.blob.so").read_bytes()
+
+          # Tìm section "payload" trong file ELF64
+          shoff = struct.unpack_from("<Q", elf, 40)[0]
+          entsize, num, strndx = struct.unpack_from("<HHH", elf, 58)
+          secs = [struct.unpack_from("<IIQQQQ", elf, shoff + i * entsize) for i in range(num)]
+          names = secs[strndx][4]
+          data = next(elf[s[4]:s[4] + s[5]] for s in secs
+                      if elf[names + s[0]:].startswith(b"payload\0"))
+          assert data[:4] == b"XABA"
+
+          # Assembly store v2
+          count, _, index_size = struct.unpack_from("<III", data, 8)
+          desc = 20 + index_size
+          pos = desc + count * 28
+          out = pathlib.Path("Assemblies-1.6.15.3")
+          out.mkdir()
+
+          for i in range(count):
+              n = struct.unpack_from("<I", data, pos)[0]
+              name = data[pos + 4:pos + 4 + n].decode().removesuffix(".dll")
+              pos += 4 + n
+              if name not in need:
+                  continue
+              off, size = struct.unpack_from("<II", data, desc + i * 28 + 4)
+              blob = data[off:off + size]
+              if blob[:4] == b"XALZ":
+                  raw = struct.unpack_from("<I", blob, 8)[0]
+                  blob = lz4.block.decompress(blob[12:], uncompressed_size=raw)
+              (out / f"{name}.dll").write_bytes(blob)
+              need.discard(name)
+
+          if need:
+              raise SystemExit(f"::error::Missing: {sorted(need)}")
+          PY
+
+      - name: Set dotnet install dir
+        run: echo "DOTNET_INSTALL_DIR=$RUNNER_TEMP/dotnet" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.312
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android workload and SDK
+        working-directory: smapi
+        run: |
+          dotnet workload install android --version 9.0.312
+          dotnet build src/SMAPI/SMAPI.csproj -t:InstallAndroidDependencies \
+            -c Android -p:Platform=ARM64 \
+            -p:AndroidSdkDirectory="$ANDROID_HOME" \
+            -p:JavaSdkDirectory="$JAVA_HOME" \
+            -p:AcceptAndroidSDKLicenses=True
+
+      - name: Build SMAPI
+        working-directory: smapi
+        run: |
+          dotnet build src/SMAPI/SMAPI.csproj \
+            -c Android -p:Platform=ARM64 -p:BuildType=Release \
+            -p:AndroidSdkDirectory="$ANDROID_HOME" \
+            -p:JavaSdkDirectory="$JAVA_HOME"
+          dotnet build src/PackSMAPIZip/PackSMAPIZip.csproj -c Release
+
+      # Packer phải chạy từ chính thư mục output của nó
+      - name: Pack zip
+        working-directory: smapi/src/PackSMAPIZip/bin/Release/net8.0
+        run: dotnet PackSMAPIZip.dll "$GITHUB_WORKSPACE/artifacts"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: SMAPI-Android-${{ github.run_number }}
+          path: artifacts/*.zip
+          if-no-files-found: error
