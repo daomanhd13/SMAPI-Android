@@ -3,7 +3,7 @@ name: Build SMAPI zip
 
 on:
   push:
-    branches: [stable]
+    branches: [develop,stable]
   workflow_dispatch:
 
 jobs:
