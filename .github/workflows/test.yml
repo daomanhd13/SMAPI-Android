@@ -110,7 +110,10 @@ jobs:
       # Packer phải chạy từ chính thư mục output của nó
       - name: Pack zip
         working-directory: smapi/src/PackSMAPIZip/bin/Release/net8.0
-        run: dotnet PackSMAPIZip.dll "$GITHUB_WORKSPACE/artifacts"
+        run: |
+          # VdfConverter chỉ được cài khi build trên Windows, bản Android không dùng
+          sed -i '/VdfConverter.dll/d' dependencies.txt
+          dotnet PackSMAPIZip.dll "$GITHUB_WORKSPACE/artifacts"
 
       - uses: actions/upload-artifact@v6
         with:
